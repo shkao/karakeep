@@ -1,6 +1,13 @@
 import { formatDistanceToNow } from "date-fns";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+// Hermes ships no `Intl.PluralRules`, so on a device the app always picks
+// plural forms with the polyfill's bundled CLDR. Remove Node's before the app
+// loads, so these tests check that data, not whichever CLDR Node bundles.
+vi.hoisted(() => {
+  delete (Intl as { PluralRules?: unknown }).PluralRules;
+});
+
 // expo-localization is a native module; mock the device locales per-test.
 const mockGetLocales = vi.fn((): { languageTag: string }[] => [
   { languageTag: "en-US" },
