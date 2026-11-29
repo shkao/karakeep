@@ -59,7 +59,9 @@ import {
 import {
   normalizeContentType,
   shouldRetryCrawlStatusCode,
+  readTextPrefix,
   truncateUrl,
+  userAgentForUrl,
 } from "../utils/crawlerUtils";
 import { fetchInstagramCoverUrl } from "../utils/instagramCover";
 import { isLikelyChallengePage } from "../utils/metadataResolver";
@@ -184,6 +186,14 @@ const PROBE_MAX_BODY_BYTES = 2 * 1024 * 1024;
 const PROBE_HEADERS_TIMEOUT_MS = 5_000;
 const PROBE_TIMEOUT_MS = 30_000;
 
+function probeHeaders(url: string): Record<string, string> | undefined {
+  const userAgent = userAgentForUrl(
+    url,
+    serverConfig.crawler.preflightUserAgent,
+  );
+  return userAgent ? { "User-Agent": userAgent } : undefined;
+}
+
 const PROBE_HTML_CONTENT_TYPES = new Set<string>([
   ASSET_TYPES.TEXT_HTML,
   "application/xhtml+xml",
@@ -224,10 +234,7 @@ const getContentTypeAndMetadata = traced(
               abortSignal,
               probeAbort.signal,
             ]),
-            size: PROBE_MAX_BODY_BYTES,
-            headers: serverConfig.crawler.preflightUserAgent
-              ? { "User-Agent": serverConfig.crawler.preflightUserAgent }
-              : undefined,
+            headers: probeHeaders(url),
           },
           runProxy,
         ),
@@ -291,7 +298,12 @@ const getContentTypeAndMetadata = traced(
     // that would regress the asset-vs-webpage routing decision.
     const metadata = (async () => {
       try {
-        const htmlContent = await response.text();
+        const htmlContent = await readTextPrefix(
+          // node-fetch types the body as a web stream, but it's a Node
+          // Readable at runtime, which is async-iterable.
+          response.body as AsyncIterable<Uint8Array> | null,
+          PROBE_MAX_BODY_BYTES,
+        );
         const { metadata: parsedMetadata } = await runParseSubprocess(
           htmlContent,
           response.url,
@@ -367,7 +379,7 @@ export const crawlPage = traced(
       !matchesNoProxy(url, proxyConfig.bypass?.split(",") ?? []);
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
-      userAgent,
+      userAgent: userAgentForUrl(url, userAgent),
       // A UTC browser behind a proxy that geolocates elsewhere is a
       // strong bot signal; this should match the proxy's location.
       timezoneId: serverConfig.crawler.browserTimezone,
