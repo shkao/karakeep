@@ -84,16 +84,16 @@ export function userAgentForUrl(
 }
 
 /**
- * Reads at most `maxBytes` of a response body as UTF-8 and drops the rest.
- * A larger page (WeChat articles run 3-4 MB) still yields its <head>, which
- * is all the metadata extraction needs.
+ * Reads at most `maxBytes` of a response body and drops the rest. A larger
+ * page (WeChat articles run 3-4 MB) still yields its <head>, which is all the
+ * metadata extraction needs.
  */
-export async function readTextPrefix(
+export async function readBytesPrefix(
   body: AsyncIterable<Uint8Array> | null,
   maxBytes: number,
-): Promise<string> {
+): Promise<Uint8Array> {
   if (!body) {
-    return "";
+    return new Uint8Array();
   }
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -106,5 +106,5 @@ export async function readTextPrefix(
     }
   }
   // Breaking out of the loop destroys the stream, cancelling the download.
-  return new TextDecoder().decode(Buffer.concat(chunks));
+  return Buffer.concat(chunks);
 }

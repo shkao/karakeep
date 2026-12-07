@@ -5,13 +5,7 @@ import { Response } from "node-fetch";
 import { beforeEach, expect, test, vi } from "vitest";
 
 import { db } from "@karakeep/db";
-import {
-  assets,
-  AssetTypes,
-  bookmarkLinks,
-  bookmarks,
-  users,
-} from "@karakeep/db/schema";
+import { bookmarkLinks, bookmarks, users } from "@karakeep/db/schema";
 import { BookmarkTypes } from "@karakeep/shared/types/bookmarks";
 import serverConfig from "@karakeep/shared/config";
 
@@ -20,8 +14,7 @@ import type { CrawlContext } from "./crawler/common";
 import { OpenAIQueue } from "@karakeep/shared-server";
 
 import { crawlAndParseUrl, enqueuePostCrawlJobs } from "./crawlerWorker";
-import type { ParseSubprocessOutput } from "./utils/parseHtmlSubprocessIpc";
-import { hasCapturedContent } from "./utils/metadataResolver";
+import type { ParseSubprocessOutput } from "./utils/html/parseHtmlSubprocessIpc";
 
 const state = vi.hoisted(() => ({
   files: new Map<string, Buffer>(),
@@ -61,7 +54,7 @@ vi.mock("../network", async (original) => ({
   fetchWithProxy: vi.fn(),
 }));
 
-vi.mock("./utils/parseSubprocess", () => ({
+vi.mock("./utils/html/parseSubprocess", () => ({
   runParseSubprocess: vi.fn(async () => ({
     metadata: { title: "Illustrated article" },
     readableContent: { content: state.html },
@@ -95,12 +88,8 @@ async function capture(abort = controller(), screenshotAssetId?: string) {
     precrawledArchiveAssetId: "archive",
     forceStorePdf: false,
     numRetriesLeft: 0,
+    previouslyCrawled: !!link?.crawledAt,
     probeMetadataPromise: Promise.resolve(null),
-    keepPreviousContentIfBlocked: hasCapturedContent({
-      htmlContent: link?.htmlContent ?? null,
-      contentAssetId: link?.contentAssetId ?? undefined,
-      readerViewReasons: link?.readerViewReasons ?? null,
-    }),
   });
 }
 
@@ -299,23 +288,28 @@ test("aborts image capture when the job is aborted", async () => {
 });
 
 const wechatVerificationPage = readFileSync(
-  path.join(__dirname, "utils", "__fixtures__", "wechat-verification.html"),
+  path.join(
+    __dirname,
+    "utils",
+    "html",
+    "__fixtures__",
+    "wechat-verification.html",
+  ),
 );
 
 test("keeps the previous article when a recrawl gets a challenge page", async () => {
-  expect((await capture()).blocked).toBe(false);
+  expect((await capture()).renderBlocked).toBe(false);
   const before = await db.query.bookmarkLinks.findFirst();
   const imagesBefore = await db.query.assets.findMany();
   expect(before?.htmlContent).toContain("chart.png");
 
   state.files.set("archive", wechatVerificationPage);
   state.html = "<p>环境异常</p><p>当前环境异常，完成验证后即可继续访问。</p>";
-  expect((await capture()).blocked).toBe(true);
+  expect((await capture()).renderBlocked).toBe(true);
 
   const after = await db.query.bookmarkLinks.findFirst();
   expect(after?.htmlContent).toBe(before?.htmlContent);
   expect(after?.title).toBe(before?.title);
-  expect(after?.crawledAt).toEqual(before?.crawledAt);
   expect(await db.query.assets.findMany()).toEqual(imagesBefore);
 });
 
@@ -328,27 +322,12 @@ test("marks a first crawl that gets a challenge page as blocked", async () => {
     reasons: ["very_short_content"],
     classifierVersion: 1,
   };
-  expect((await capture()).blocked).toBe(true);
+  expect((await capture()).renderBlocked).toBe(true);
   const link = await db.query.bookmarkLinks.findFirst();
   expect(link?.readerViewReasons).toContain("challenge_page");
-
-  // A later recrawl that is still blocked may replace the stored challenge
-  // page, since there is no article to keep.
-  state.html = "<p>环境异常</p><p>第二次验证页。</p>";
-  await db.insert(assets).values({
-    id: "old-shot",
-    bookmarkId: "article",
-    userId: "owner",
-    assetType: AssetTypes.LINK_SCREENSHOT,
-  });
-  expect((await capture(controller(), "old-shot")).blocked).toBe(true);
-  // A screenshot of the earlier verification page isn't kept beside it.
-  expect(
-    await db.query.assets.findFirst({ where: eq(assets.id, "old-shot") }),
-  ).toBeUndefined();
-  expect((await db.query.bookmarkLinks.findFirst())?.htmlContent).toContain(
-    "第二次验证页",
-  );
+  // The verification page itself isn't saved.
+  expect(link?.htmlContent).toBeNull();
+  expect(link?.contentAssetId).toBeNull();
 });
 
 test("a blocked crawl still tags but doesn't summarize", async () => {

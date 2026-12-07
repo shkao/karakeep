@@ -142,7 +142,9 @@ export default function SummarizeBookmarkArea({
   });
 
   const clientConfig = useClientConfig();
-  if (bookmark.content.type !== BookmarkTypes.LINK) {
+  // Unknown bookmarks carry no content relation, so there is nothing to
+  // summarize and the action would always fail.
+  if (bookmark.content.type === BookmarkTypes.UNKNOWN) {
     return null;
   }
 
@@ -158,7 +160,8 @@ export default function SummarizeBookmarkArea({
     !clientConfig.inference.isConfigured ||
     readOnly ||
     // Only a verification page was saved; there's nothing to summarize.
-    bookmark.content.captureBlocked
+    (bookmark.content.type === BookmarkTypes.LINK &&
+      bookmark.content.captureBlocked)
   ) {
     return null;
   } else {

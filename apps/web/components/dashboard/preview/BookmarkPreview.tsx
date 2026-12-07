@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { BookmarkedTextEditor } from "@/components/dashboard/bookmarks/BookmarkedTextEditor";
 import { BookmarkTagsEditor } from "@/components/dashboard/bookmarks/BookmarkTagsEditor";
 import { useArchiveBookmarkWithUndo } from "@/components/dashboard/bookmarks/useArchiveBookmarkWithUndo";
 import SidebarSectionHeading from "@/components/shared/sidebar/SidebarSectionHeading";
@@ -19,8 +20,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useSession } from "@/lib/auth/client";
+import { BREAKPOINTS } from "@/lib/breakpoints";
 import { formatLocalDate } from "@/lib/date-format";
-import { useMediaQuery } from "@/lib/hooks/useMediaQuery";
 import useRelativeTime from "@/lib/hooks/relative-time";
 import { useTranslation } from "@/lib/i18n/client";
 import { canGoBackInApp, cn } from "@/lib/utils";
@@ -364,6 +365,26 @@ function CloseButton({
   );
 }
 
+const WIDE_QUERY = `(min-width: ${BREAKPOINTS.lg}px)`;
+
+function subscribeToWide(onChange: () => void) {
+  const media = window.matchMedia(WIDE_QUERY);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+/**
+ * Which layout is showing, or undefined until hydrated: the server can't tell,
+ * and guessing would load the content into the hidden layout first.
+ */
+function useIsWide() {
+  return useSyncExternalStore<boolean | undefined>(
+    subscribeToWide,
+    () => window.matchMedia(WIDE_QUERY).matches,
+    () => undefined,
+  );
+}
+
 export default function BookmarkPreview({
   bookmarkId,
   initialData,
@@ -385,11 +406,11 @@ export default function BookmarkPreview({
   const api = useTRPC();
   const { t } = useTranslation();
   const router = useRouter();
-  // Mount one layout only: both would load every player, image, query and
-  // editor twice. Matches Tailwind's lg breakpoint used below.
-  const isWide = useMediaQuery("(min-width: 1024px)", true);
+  const isWide = useIsWide();
   const [ownActiveTab, setOwnActiveTab] = useState<string>("content");
   const [ownSidebarCollapsed, setOwnSidebarCollapsed] = useState(false);
+  // Kept out of the layouts, so that crossing the breakpoint keeps the draft.
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const activeTab = view?.activeTab ?? ownActiveTab;
   const setActiveTab = view?.setActiveTab ?? setOwnActiveTab;
   const sidebarCollapsed = view?.sidebarCollapsed ?? ownSidebarCollapsed;
@@ -478,8 +499,9 @@ export default function BookmarkPreview({
     bookmark.content.type === BookmarkTypes.LINK &&
     !isBookmarkStillCrawling(bookmark);
 
-  // Only the layout that fits is mounted (see isWide), and each has a bar of
-  // its own for the view controls.
+  // Both layouts are in the page, and each has a bar of its own for the view
+  // controls, but only the one showing gets the content: it can be an iframe, a
+  // PDF or a video.
   const renderContent = (slots: {
     toolbar: HTMLElement | null;
     title?: HTMLElement | null;
@@ -507,7 +529,7 @@ export default function BookmarkPreview({
           <TextContentSection
             key={bookmark.id}
             bookmark={bookmark}
-            readOnly={!isOwner}
+            onEdit={isOwner ? () => setEditingNoteId(bookmark.id) : undefined}
           />
         );
       case BookmarkTypes.ASSET:
@@ -566,168 +588,174 @@ export default function BookmarkPreview({
   return (
     <>
       {/* Render original layout for wide screens */}
-      {isWide && (
-        <div className="relative hidden h-full flex-col overflow-hidden bg-card lg:flex">
-          {/* The same spot for every control, whether or not the panel is showing: */}
-          {/* navigation, then how it's viewed, then what can be done to the bookmark. */}
-          <div className="flex min-h-12 shrink-0 items-center gap-1 border-b px-2 py-1">
-            <div className="flex shrink-0 items-center gap-0.5">
-              <CloseButton label={t("preview.close")} onClick={close} />
-              {navigation && <NavigationButtons navigation={navigation} />}
-            </div>
-            <div ref={setWideTitleSlot} className="min-w-0 flex-1 px-2" />
-            <div className="flex shrink-0 items-center gap-1">
-              <div
-                ref={setWideToolbarSlot}
-                className="flex items-center gap-1 empty:hidden"
+      <div className="relative hidden h-full flex-col overflow-hidden bg-card lg:flex">
+        {/* The same spot for every control, whether or not the panel is showing: */}
+        {/* navigation, then how it's viewed, then what can be done to the bookmark. */}
+        <div className="flex min-h-12 shrink-0 items-center gap-1 border-b px-2 py-1">
+          <div className="flex shrink-0 items-center gap-0.5">
+            <CloseButton label={t("preview.close")} onClick={close} />
+            {navigation && <NavigationButtons navigation={navigation} />}
+          </div>
+          <div ref={setWideTitleSlot} className="min-w-0 flex-1 px-2" />
+          <div className="flex shrink-0 items-center gap-1">
+            <div
+              ref={setWideToolbarSlot}
+              className="flex items-center gap-1 empty:hidden"
+            />
+            {sourceUrl && <ViewOriginalButton url={sourceUrl} />}
+          </div>
+          {isOwner && (
+            <>
+              {hasViewControls && (
+                <Separator orientation="vertical" className="mx-1 h-5" />
+              )}
+              <ActionBar
+                bookmark={bookmark}
+                className="shrink-0 gap-0.5"
+                tooltipSide="bottom"
               />
-              {sourceUrl && <ViewOriginalButton url={sourceUrl} />}
-            </div>
-            {isOwner && (
-              <>
-                {hasViewControls && (
-                  <Separator orientation="vertical" className="mx-1 h-5" />
-                )}
-                <ActionBar
-                  bookmark={bookmark}
-                  className="shrink-0 gap-0.5"
-                  tooltipSide="bottom"
-                />
-              </>
+            </>
+          )}
+          {(hasViewControls || isOwner) && (
+            <Separator orientation="vertical" className="mx-1 h-5" />
+          )}
+          <IconTooltip
+            label={t(
+              sidebarCollapsed
+                ? "preview.show_details"
+                : "preview.hide_details",
             )}
-            {(hasViewControls || isOwner) && (
-              <Separator orientation="vertical" className="mx-1 h-5" />
-            )}
-            <IconTooltip
-              label={t(
+            side="bottom"
+          >
+            <Button
+              variant="ghost"
+              size="none"
+              aria-label={t(
                 sidebarCollapsed
                   ? "preview.show_details"
                   : "preview.hide_details",
               )}
-              side="bottom"
+              aria-expanded={!sidebarCollapsed}
+              className={cn(ICON_CONTROL_CLASS, "shrink-0")}
+              onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
             >
-              <Button
-                variant="ghost"
-                size="none"
-                aria-label={t(
-                  sidebarCollapsed
-                    ? "preview.show_details"
-                    : "preview.hide_details",
-                )}
-                aria-expanded={!sidebarCollapsed}
-                className={cn(ICON_CONTROL_CLASS, "shrink-0")}
-                onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-              >
-                {sidebarCollapsed ? (
-                  <PanelRightOpen className="size-4" />
-                ) : (
-                  <PanelRightClose className="size-4" />
-                )}
-              </Button>
-            </IconTooltip>
-          </div>
-          <div className="flex min-h-0 flex-1">
-            <div
-              className={cn(
-                "relative h-full min-w-0 flex-1 overflow-auto bg-background",
-                // A link's views run up to the bar, and scroll by themselves.
-                bookmark.content.type !== BookmarkTypes.LINK && "px-4 py-4",
+              {sidebarCollapsed ? (
+                <PanelRightOpen className="size-4" />
+              ) : (
+                <PanelRightClose className="size-4" />
               )}
-            >
-              {renderContent({
+            </Button>
+          </IconTooltip>
+        </div>
+        <div className="flex min-h-0 flex-1">
+          <div
+            className={cn(
+              "relative h-full min-w-0 flex-1 overflow-auto bg-background",
+              // A link's views run up to the bar, and scroll by themselves.
+              bookmark.content.type !== BookmarkTypes.LINK && "px-4 py-4",
+            )}
+          >
+            {isWide &&
+              renderContent({
                 toolbar: wideToolbarSlot,
                 title: wideTitleSlot,
               })}
+          </div>
+          {isWide && !sidebarCollapsed && (
+            // Wide enough for the metadata, while leaving the article its measure.
+            // A step up from the reader's surface.
+            <div className="w-[clamp(16rem,38%,26rem)] shrink-0 overflow-auto border-l bg-muted/40 p-5 dark:bg-card">
+              {detailsSection}
             </div>
-            {!sidebarCollapsed && (
-              // Wide enough for the metadata, while leaving the article its measure.
-              // A step up from the reader's surface.
-              <div className="w-[clamp(16rem,38%,26rem)] shrink-0 overflow-auto border-l bg-muted/40 p-5 dark:bg-card">
-                {detailsSection}
-              </div>
+          )}
+        </div>
+      </div>
+      {/* Render tabbed layout for narrow/vertical screens */}
+      <div className="flex h-full w-full flex-col overflow-hidden bg-card lg:hidden">
+        <Tabs
+          value={activeTab}
+          onValueChange={setActiveTab}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <div className="z-10 flex shrink-0 items-center gap-1 border-b px-2 py-1">
+            <CloseButton label={t("preview.close")} onClick={close} />
+            {/* No track behind the tabs: the raised one is the one that's showing. */}
+            <TabsList className="grid h-auto min-w-0 flex-1 grid-cols-[repeat(2,minmax(4.25rem,1fr))] gap-1 bg-transparent p-0">
+              <TabsTrigger value="content" className={NARROW_TAB_CLASS}>
+                {t("preview.tabs.content")}
+              </TabsTrigger>
+              <TabsTrigger value="details" className={NARROW_TAB_CLASS}>
+                {t("preview.tabs.details")}
+              </TabsTrigger>
+            </TabsList>
+            <div
+              ref={setNarrowToolbarSlot}
+              className="flex min-w-0 items-center gap-0.5 empty:hidden"
+            />
+            {navigation && (
+              <NavigationButtons
+                navigation={navigation}
+                className="max-sm:hidden"
+              />
+            )}
+            {sourceUrl && (
+              <ViewOriginalButton
+                url={sourceUrl}
+                className={hasViewMenu ? "max-sm:hidden" : undefined}
+              />
             )}
           </div>
-        </div>
-      )}
-      {/* Render tabbed layout for narrow/vertical screens */}
-      {!isWide && (
-        <div className="flex h-full w-full flex-col overflow-hidden bg-card lg:hidden">
-          <Tabs
-            value={activeTab}
-            onValueChange={setActiveTab}
-            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          {/* Stays mounted, as it holds the view controls in the bar above and */}
+          {/* the place in the article. */}
+          <TabsContent
+            forceMount
+            value="content"
+            className="mt-0 h-full flex-1 overflow-hidden overflow-y-auto bg-background data-[state=inactive]:hidden"
           >
-            <div className="z-10 flex shrink-0 items-center gap-1 border-b px-2 py-1">
-              <CloseButton label={t("preview.close")} onClick={close} />
-              {/* No track behind the tabs: the raised one is the one that's showing. */}
-              <TabsList className="grid h-auto min-w-0 flex-1 grid-cols-[repeat(2,minmax(4.25rem,1fr))] gap-1 bg-transparent p-0">
-                <TabsTrigger value="content" className={NARROW_TAB_CLASS}>
-                  {t("preview.tabs.content")}
-                </TabsTrigger>
-                <TabsTrigger value="details" className={NARROW_TAB_CLASS}>
-                  {t("preview.tabs.details")}
-                </TabsTrigger>
-              </TabsList>
-              <div
-                ref={setNarrowToolbarSlot}
-                className="flex min-w-0 items-center gap-0.5 empty:hidden"
-              />
-              {navigation && (
-                <NavigationButtons
-                  navigation={navigation}
-                  className="max-sm:hidden"
-                />
-              )}
-              {sourceUrl && (
-                <ViewOriginalButton
-                  url={sourceUrl}
-                  className={hasViewMenu ? "max-sm:hidden" : undefined}
-                />
-              )}
-            </div>
-            {/* Stays mounted, as it holds the view controls in the bar above and */}
-            {/* the place in the article. */}
-            <TabsContent
-              forceMount
-              value="content"
-              className="mt-0 h-full flex-1 overflow-hidden overflow-y-auto bg-background data-[state=inactive]:hidden"
-            >
-              {renderContent({
+            {isWide === false &&
+              renderContent({
                 toolbar: narrowToolbarSlot,
                 compactToolbar: true,
                 onShowContent: () => setActiveTab("content"),
               })}
-            </TabsContent>
-            <TabsContent
-              value="details"
-              className="mt-0 h-full overflow-y-auto bg-card px-4 py-3 data-[state=inactive]:hidden"
-            >
-              {detailsSection}
-              {isOwner && (
-                <div className="mt-3 border-t pt-3 max-sm:hidden">
-                  <ActionBar bookmark={bookmark} />
-                </div>
-              )}
-            </TabsContent>
-          </Tabs>
-          {/* A sibling of the tabs, so it takes its height from them and never */}
-          {/* covers the end of the article. */}
-          {(isOwner || navigation) && (
-            <div
-              className={cn(
-                "flex shrink-0 items-center border-t bg-card px-1 pb-[env(safe-area-inset-bottom)] sm:hidden",
-                navigation && isOwner ? "justify-between" : "justify-center",
-              )}
-            >
-              {navigation && (
-                <div className="flex items-center">
-                  <NavigationButtons navigation={navigation} />
-                </div>
-              )}
-              {isOwner && <ActionBar bookmark={bookmark} className="gap-0" />}
-            </div>
-          )}
-        </div>
+          </TabsContent>
+          <TabsContent
+            value="details"
+            className="mt-0 h-full overflow-y-auto bg-card px-4 py-3 data-[state=inactive]:hidden"
+          >
+            {detailsSection}
+            {isOwner && (
+              <div className="mt-3 border-t pt-3 max-sm:hidden">
+                <ActionBar bookmark={bookmark} />
+              </div>
+            )}
+          </TabsContent>
+        </Tabs>
+        {/* A sibling of the tabs, so it takes its height from them and never */}
+        {/* covers the end of the article. */}
+        {(isOwner || navigation) && (
+          <div
+            className={cn(
+              "flex shrink-0 items-center border-t bg-card px-1 pb-[env(safe-area-inset-bottom)] sm:hidden",
+              navigation && isOwner ? "justify-between" : "justify-center",
+            )}
+          >
+            {navigation && (
+              <div className="flex items-center">
+                <NavigationButtons navigation={navigation} />
+              </div>
+            )}
+            {isOwner && <ActionBar bookmark={bookmark} className="gap-0" />}
+          </div>
+        )}
+      </div>
+      {isOwner && bookmark.content.type === BookmarkTypes.TEXT && (
+        <BookmarkedTextEditor
+          key={bookmark.id}
+          bookmark={bookmark}
+          open={editingNoteId === bookmark.id}
+          setOpen={(open) => setEditingNoteId(open ? bookmark.id : null)}
+        />
       )}
     </>
   );
