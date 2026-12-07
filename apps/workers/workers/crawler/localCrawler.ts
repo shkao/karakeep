@@ -1,8 +1,8 @@
 // The local crawler: fetches pages with the browser (or over plain HTTP when
 // there's no browser or the user has browser crawling disabled), parses them
 // in a subprocess, downloads assets and archives pages with monolith. The
-// crawler worker uses it directly unless CRAWLER_REMOTE_URL is set, and a
-// remote crawler (remoteCrawlerServer.ts) uses it to serve other workers.
+// crawler worker uses it directly unless SANDBOX_REMOTE_URL is set, and a
+// remote sandbox (sandbox/server.ts) uses it to serve other workers.
 
 import { execa } from "execa";
 import { fetchWithProxy, matchesNoProxy, validateUrl } from "../../network";
@@ -59,13 +59,14 @@ import {
 import {
   normalizeContentType,
   shouldRetryCrawlStatusCode,
-  readTextPrefix,
+  readBytesPrefix,
   truncateUrl,
   userAgentForUrl,
 } from "../utils/crawlerUtils";
 import { fetchInstagramCoverUrl } from "../utils/instagramCover";
-import { isLikelyChallengePage } from "../utils/metadataResolver";
-import { runParseSubprocess } from "../utils/parseSubprocess";
+import { decodeHtml } from "./decodeHtml";
+import { isLikelyChallengePage } from "../utils/html/interstitials";
+import { runParseSubprocess } from "../utils/html/parseSubprocess";
 import { installRedirectGuard } from "../utils/redirectGuard";
 import { CAPTURED_ASSETS, span, traced } from "./common";
 
@@ -91,12 +92,15 @@ async function fetchPage(
   opts: FetchPageOptions,
 ): Promise<FetchedPage> {
   const page = await loadPage(ctx, opts);
-  return { ...page, parsed: await parsePage(ctx, page, opts) };
+  const parsed = parsePage(ctx, page, opts);
+  // The caller sees the failure when it awaits parsed.
+  parsed.catch(() => undefined);
+  return { ...page, parsed };
 }
 
 /**
  * The first half of fetchPage: crawls the page, or screenshots the
- * precrawled archive. Exported for the remote crawler, which streams the page
+ * precrawled archive. Exported for the remote sandbox, which streams the page
  * back while it's being parsed.
  */
 export async function loadPage(
@@ -125,7 +129,7 @@ export async function parsePage(
   ctx: CrawlContext,
   page: CrawlPageResult,
   opts: FetchPageOptions,
-): Promise<FetchedPage["parsed"]> {
+): FetchedPage["parsed"] {
   const { jobId, abortSignal, runProxy } = ctx;
   if (
     opts.skipParse ||
@@ -153,7 +157,11 @@ async function archivePage(
 ) {
   const { abortSignal, runProxy } = ctx;
   return await execa({
-    input: html,
+    // The serialized DOM is UTF-8 but may still carry the original page's
+    // <meta charset> (e.g. shift_jis), which monolith would decode it with.
+    // A BOM takes precedence over <meta>, and monolith then updates the
+    // declaration to match.
+    input: "\uFEFF" + html,
     cancelSignal: abortSignal,
     // Report failures through the result instead of throwing, so that the
     // caller can handle them and clean up the temp file.
@@ -298,11 +306,14 @@ const getContentTypeAndMetadata = traced(
     // that would regress the asset-vs-webpage routing decision.
     const metadata = (async () => {
       try {
-        const htmlContent = await readTextPrefix(
-          // node-fetch types the body as a web stream, but it's a Node
-          // Readable at runtime, which is async-iterable.
-          response.body as AsyncIterable<Uint8Array> | null,
-          PROBE_MAX_BODY_BYTES,
+        const htmlContent = decodeHtml(
+          await readBytesPrefix(
+            // node-fetch types the body as a web stream, but it's a Node
+            // Readable at runtime, which is async-iterable.
+            response.body as AsyncIterable<Uint8Array> | null,
+            PROBE_MAX_BODY_BYTES,
+          ),
+          rawContentType,
         );
         const { metadata: parsedMetadata } = await runParseSubprocess(
           htmlContent,
@@ -876,6 +887,7 @@ const browserlessCrawlPage = traced(
       url,
       {
         signal: AbortSignal.any([AbortSignal.timeout(5000), abortSignal]),
+        size: serverConfig.maxAssetSizeMb * 1024 * 1024,
       },
       runProxy,
     );
@@ -883,7 +895,10 @@ const browserlessCrawlPage = traced(
       `Successfully fetched the content of "${truncateUrl(url)}". Status: ${response.status}, Size: ${response.size}`,
     );
     return {
-      htmlContent: await response.text(),
+      htmlContent: decodeHtml(
+        new Uint8Array(await response.arrayBuffer()),
+        response.headers.get("content-type"),
+      ),
       statusCode: response.status,
       screenshot: undefined,
       pdf: undefined,

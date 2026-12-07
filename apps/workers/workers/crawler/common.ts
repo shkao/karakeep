@@ -1,5 +1,5 @@
 // What the crawler worker shares with the two Crawler implementations: the
-// local one (localCrawler.ts) and the client of a remote crawler
+// local one (localCrawler.ts) and the client of a remote sandbox
 // (remoteCrawler.ts). A Crawler does everything that talks to the crawled
 // website (probing, fetching the page, parsing it, downloading assets and
 // archiving), and nothing that touches the database or the asset store.
@@ -9,7 +9,7 @@ import type { RunProxyConfig } from "../../network";
 import { getTracer, withSpan } from "@karakeep/shared-server";
 import logger from "@karakeep/shared/logger";
 
-import type { ParseSubprocessOutput } from "../utils/parseHtmlSubprocessIpc";
+import type { ParseSubprocessOutput } from "../utils/html/parseHtmlSubprocessIpc";
 
 const tracer = getTracer("@karakeep/workers");
 
@@ -120,8 +120,12 @@ export interface FetchPageOptions {
 }
 
 export interface FetchedPage extends CrawlPageResult {
-  /** Null when the parse was skipped (see skipParse and skipParseOnRetryableStatus). */
-  parsed: ParseSubprocessOutput | null;
+  /**
+   * Resolves with the parsed page, or null when the parse was skipped (see
+   * skipParse and skipParseOnRetryableStatus). The parse runs in the
+   * background so the caller can store the captured assets meanwhile.
+   */
+  parsed: Promise<ParseSubprocessOutput | null>;
 }
 
 export interface Crawler {
@@ -131,7 +135,10 @@ export interface Crawler {
     ctx: CrawlContext,
     opts?: { skipMetadataExtraction?: boolean },
   ): Promise<UrlProbeResult>;
-  /** Fetches the page (or loads the precrawled archive) and parses it. */
+  /**
+   * Fetches the page (or loads the precrawled archive) and starts parsing it.
+   * Resolves once the page is loaded; the parse result comes in `parsed`.
+   */
   fetchPage(ctx: CrawlContext, opts: FetchPageOptions): Promise<FetchedPage>;
   /** Starts downloading a file. Throws on a non-2xx response. */
   fetchAsset(

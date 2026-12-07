@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   normalizeBrowserUserAgent,
-  readTextPrefix,
+  readBytesPrefix,
   userAgentForUrl,
 } from "./crawlerUtils";
 
@@ -58,7 +58,12 @@ describe("userAgentForUrl", () => {
   });
 });
 
-describe("readTextPrefix", () => {
+describe("readBytesPrefix", () => {
+  const readText = async (
+    body: AsyncIterable<Uint8Array> | null,
+    maxBytes: number,
+  ) => new TextDecoder().decode(await readBytesPrefix(body, maxBytes));
+
   async function* chunks(...parts: string[]) {
     for (const part of parts) {
       yield new TextEncoder().encode(part);
@@ -66,18 +71,16 @@ describe("readTextPrefix", () => {
   }
 
   it("returns the whole body when it fits", async () => {
-    expect(await readTextPrefix(chunks("<head>", "</head>"), 100)).toBe(
+    expect(await readText(chunks("<head>", "</head>"), 100)).toBe(
       "<head></head>",
     );
   });
 
   it("keeps the first maxBytes of a larger body instead of failing", async () => {
-    expect(await readTextPrefix(chunks("abcd", "efgh", "ijkl"), 6)).toBe(
-      "abcdef",
-    );
+    expect(await readText(chunks("abcd", "efgh", "ijkl"), 6)).toBe("abcdef");
   });
 
   it("returns an empty string for a missing body", async () => {
-    expect(await readTextPrefix(null, 10)).toBe("");
+    expect(await readText(null, 10)).toBe("");
   });
 });

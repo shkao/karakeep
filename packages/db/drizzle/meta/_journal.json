@@ -694,6 +694,13 @@
       "when": 1794728795467,
       "tag": "0098_assets_highlights_pagination_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "6",
+      "when": 1796678751940,
+      "tag": "0099_import_staging_session_status_created_at_idx",
+      "breakpoints": true
     }
   ]
 }

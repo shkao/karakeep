@@ -5,8 +5,8 @@ import serverConfig from "@karakeep/shared/config";
 import {
   prepareYtDlpArguments,
   redactYtDlpArguments,
-  videoContentType,
-} from "./videoWorker";
+} from "./video/localVideoDownloader";
+import { videoContentType } from "./videoWorker";
 
 vi.mock("@karakeep/db", async (original) => {
   const actual = await original<typeof import("@karakeep/db")>();

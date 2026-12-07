@@ -13,6 +13,7 @@ import { InferenceClient } from "@karakeep/shared/inference";
 import logger from "@karakeep/shared/logger";
 import { summarizeContent } from "@karakeep/shared/ollamaSummary";
 import { DequeuedJob } from "@karakeep/shared/queueing";
+import { buildSummarizationInput } from "@karakeep/shared/summarization";
 import { BookmarkTypes } from "@karakeep/shared/types/bookmarks";
 import { Bookmark } from "@karakeep/trpc/models/bookmarks";
 
@@ -42,7 +43,17 @@ async function fetchBookmarkDetailsForSummary(bookmarkId: string) {
           url: true,
         },
       },
-      // If assets (like PDFs with extracted text) should be summarized, extend here
+      text: {
+        columns: {
+          text: true,
+        },
+      },
+      asset: {
+        columns: {
+          content: true,
+          fileName: true,
+        },
+      },
     },
   });
 
@@ -52,16 +63,24 @@ async function fetchBookmarkDetailsForSummary(bookmarkId: string) {
   return bookmark;
 }
 
+/**
+ * Whether a summarization job actually produced a summary.
+ *
+ * A skipped job must not be recorded as a successful summarization: that is what
+ * left asset bookmarks with `summarizationStatus = 'success'` and no summary.
+ */
+export type SummarizationOutcome = "summarized" | "skipped";
+
 export async function runSummarization(
   bookmarkId: string,
   job: DequeuedJob<ZOpenAIRequest>,
   inferenceClient: InferenceClient,
-) {
+): Promise<SummarizationOutcome> {
   if (!serverConfig.inference.enableAutoSummarization) {
     logger.debug(
       `[inference][${job.id}] Skipping summarization job for bookmark with id "${bookmarkId}" because it's disabled in the config.`,
     );
-    return;
+    return "skipped";
   }
   const jobId = job.id;
 
@@ -98,63 +117,47 @@ export async function runSummarization(
     logger.debug(
       `[inference][${jobId}] Skipping summarization job for bookmark with id "${bookmarkId}" because user has disabled auto-summarization.`,
     );
-    return;
+    return "skipped";
   }
 
-  let textToSummarize = "";
-  if (bookmarkData.type === BookmarkTypes.LINK && bookmarkData.link) {
-    const link = bookmarkData.link;
-
-    // A summary of a bot-verification page describes the page, not the
-    // article. Covers admin and CLI re-summarize, not just the crawler.
-    if (link.readerViewReasons?.includes("challenge_page")) {
-      logger.info(
-        `[inference][${jobId}] Bookmark "${bookmarkId}" holds a challenge page. Skipping summary.`,
-      );
-      return;
-    }
-
-    // Extract plain text content from HTML for summarization
-    let content =
-      (await Bookmark.getBookmarkPlainTextContent(
-        link,
-        bookmarkData.userId,
-        db,
-      )) ?? "";
-
-    // Without a body, a short Instagram caption is already its own summary;
-    // the model would only restate and pad it.
-    const shortCaptionOnly =
-      isInstagramUrl(link.url) &&
-      (link.description?.trim().length ?? 0) < MIN_DESCRIPTION_ONLY_CHARS;
-    if (!content && (!link.description || shortCaptionOnly)) {
-      // No content to infer from; skip summarization
-      logger.info(
-        `[inference] No content found for link "${bookmarkId}". Skipping summary.`,
-      );
-      return;
-    }
-
-    textToSummarize = `
-Title: ${link.title ?? ""}
-Description: ${link.description ?? ""}
-Content: ${content}
-Publisher: ${link.publisher ?? ""}
-Author: ${link.author ?? ""}
-URL: ${link.url ?? ""}
-`;
-  } else {
-    logger.warn(
-      `[inference][${jobId}] Bookmark ${bookmarkId} (type: ${bookmarkData.type}) is not a LINK or TEXT type with content, or content is missing. Skipping summary.`,
-    );
-    return;
-  }
-
-  if (!textToSummarize.trim()) {
+  // A summary of a bot-verification page describes the page, not the
+  // article. Covers admin and CLI re-summarize, not just the crawler.
+  if (bookmarkData.link?.readerViewReasons?.includes("challenge_page")) {
     logger.info(
-      `[inference][${jobId}] No content to summarize for bookmark ${bookmarkId}.`,
+      `[inference][${jobId}] Bookmark "${bookmarkId}" holds a challenge page. Skipping summary.`,
     );
-    return;
+    return "skipped";
+  }
+
+  // Extracting the plain text content of a link hits the asset store, so it's
+  // only resolved for the bookmark type that needs it.
+  const linkPlainTextContent =
+    bookmarkData.type === BookmarkTypes.LINK && bookmarkData.link
+      ? ((await Bookmark.getBookmarkPlainTextContent(
+          bookmarkData.link,
+          bookmarkData.userId,
+          db,
+        )) ?? "")
+      : "";
+
+  // Without a body, a short Instagram caption is already its own summary;
+  // the model would only restate and pad it.
+  const shortCaptionOnly =
+    !linkPlainTextContent.trim() &&
+    !!bookmarkData.link?.url &&
+    isInstagramUrl(bookmarkData.link.url) &&
+    (bookmarkData.link.description?.trim().length ?? 0) <
+      MIN_DESCRIPTION_ONLY_CHARS;
+
+  const textToSummarize = shortCaptionOnly
+    ? null
+    : buildSummarizationInput(bookmarkData, linkPlainTextContent);
+
+  if (!textToSummarize) {
+    logger.info(
+      `[inference][${jobId}] No content to summarize for bookmark ${bookmarkId} (type: ${bookmarkData.type}). Skipping summary.`,
+    );
+    return "skipped";
   }
 
   const prompts = await db.query.customPrompts.findMany({
@@ -210,4 +213,6 @@ URL: ${link.url ?? ""}
     priority: job.priority,
     groupId: bookmarkData.userId,
   });
+
+  return "summarized";
 }

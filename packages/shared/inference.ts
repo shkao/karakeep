@@ -179,6 +179,15 @@ export interface OpenAIInferenceConfig {
   maxOutputTokens: number;
   useMaxCompletionTokens: boolean;
   reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  // Separate from reasoningEffort: the image model is often a different model,
+  // and non-reasoning models (e.g. the default gpt-4o-mini) reject the field.
+  imageReasoningEffort?:
+    | "none"
+    | "minimal"
+    | "low"
+    | "medium"
+    | "high"
+    | "xhigh";
   outputSchema: "structured" | "json" | "plain";
 }
 
@@ -328,6 +337,7 @@ export class OpenAIInferenceClient implements InferenceClient {
       useMaxCompletionTokens: serverConfig.inference.useMaxCompletionTokens,
       outputSchema: serverConfig.inference.outputSchema,
       reasoningEffort: serverConfig.inference.openAIReasoningEffort,
+      imageReasoningEffort: serverConfig.inference.openAIImageReasoningEffort,
     });
   }
 
@@ -389,6 +399,7 @@ export class OpenAIInferenceClient implements InferenceClient {
           optsWithDefaults.schema,
           this.config.outputSchema,
         ),
+        reasoning_effort: this.config.imageReasoningEffort,
         messages: [
           {
             role: "user",
@@ -450,7 +461,7 @@ export interface OllamaInferenceConfig {
   outputSchema: "structured" | "json" | "plain";
 }
 
-class OllamaInferenceClient implements InferenceClient {
+export class OllamaInferenceClient implements InferenceClient {
   ollama: Ollama;
   private config: OllamaInferenceConfig;
 
@@ -484,6 +495,11 @@ class OllamaInferenceClient implements InferenceClient {
       ...defaultInferenceOptions,
       ..._opts,
     };
+
+    // The request is only cancelled through `onabort` below, which never fires
+    // for a signal that has already aborted (e.g. the job timed out before
+    // getting here), so check it up front.
+    optsWithDefaults.abortSignal?.throwIfAborted();
 
     let newAbortSignal = undefined;
     if (optsWithDefaults.abortSignal) {

@@ -1,66 +1,125 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import serverConfig from "@karakeep/shared/config";
+import type { CrawlContext, CrawlPageResult } from "./common";
+import { jsonPart, MultipartWriter } from "../sandbox/protocol";
 
-import type { CrawlContext } from "./common";
-import { remoteCrawler } from "./remoteCrawler";
-import { buildRemoteCrawlerRoutes } from "./remoteCrawlerServer";
-
-vi.mock("./localCrawler", () => ({
-  localCrawler: {},
-  loadPage: vi.fn(async () => ({
-    htmlContent: "<html><body>A post</body></html>",
-    screenshot: undefined,
-    pdf: undefined,
-    statusCode: 200,
-    url: "https://www.instagram.com/p/abc/",
-    coverImageUrl: "https://cdn.example.com/full.jpg",
-  })),
-  parsePage: vi.fn(async () => ({
-    metadata: { title: "A post" },
-    readableContent: null,
-    readerViewAssessment: null,
-  })),
+const mocks = vi.hoisted(() => ({ postToSandbox: vi.fn() }));
+vi.mock("../sandbox/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../sandbox/client")>()),
+  postToSandbox: mocks.postToSandbox,
 }));
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+import { remoteCrawler } from "./remoteCrawler";
 
-test("the page's cover image survives the trip from a remote crawler", async () => {
-  const token = "secret";
-  const routes = buildRemoteCrawlerRoutes(token);
-  Object.assign(serverConfig.crawler.remote, {
-    url: "http://remote",
-    token,
+const ctx = {
+  jobId: "1",
+  bookmarkId: "b1",
+  userId: "u1",
+  url: "https://example.com/",
+  runProxy: {},
+  browserCrawlingEnabled: true,
+  abortSignal: new AbortController().signal,
+} as unknown as CrawlContext;
+
+const opts = { forceStorePdf: false, skipParseOnRetryableStatus: false };
+const html = "<html><body>héllo</body></html>";
+const screenshot = Buffer.from([0xff, 0xd8, 0x00, 0x0d, 0x0a, 0x2d, 0xff]);
+const page = jsonPart("page", { statusCode: 200, url: "https://example.com/" });
+const parsed = {
+  metadata: { title: "Example" },
+  readableContent: { content: "<p>héllo</p>" },
+  readerViewAssessment: null,
+};
+
+/** Has the mocked sandbox respond with a stream the test writes parts to. */
+function sandboxResponds() {
+  const writer = new MultipartWriter();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start: (c) => void (controller = c),
   });
-  vi.stubGlobal("fetch", (input: string, init: RequestInit) =>
-    routes.request(input.replace("http://remote/crawler/v1", ""), init),
+  mocks.postToSandbox.mockResolvedValueOnce(
+    new Response(body, { headers: { "Content-Type": writer.contentType } }),
   );
-  const ctx: CrawlContext = {
-    jobId: "job",
-    bookmarkId: "bookmark",
-    userId: "user",
-    url: "https://www.instagram.com/p/abc/",
-    abortSignal: new AbortController().signal,
-    runProxy: {
-      httpProxy: undefined,
-      httpsProxy: undefined,
-      noProxy: undefined,
-    },
-    browserCrawlingEnabled: true,
-    log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  controller.enqueue(writer.start());
+  return {
+    write: (part: Parameters<MultipartWriter["part"]>[0], last = false) =>
+      controller.enqueue(Buffer.concat(writer.part(part, { last }))),
+    close: () => controller.close(),
   };
+}
 
-  const page = await remoteCrawler.fetchPage(ctx, {
-    forceStorePdf: false,
-    skipParseOnRetryableStatus: true,
+/** Writes the page's parts, up to (not including) "capturesEnd". */
+function writePage(sandbox: ReturnType<typeof sandboxResponds>) {
+  sandbox.write(page);
+  sandbox.write({ name: "html", contentType: "text/html", data: html });
+  sandbox.write({
+    name: "screenshot",
+    contentType: "image/jpeg",
+    data: screenshot,
+  });
+}
+
+function expectPage(result: CrawlPageResult) {
+  expect(result).toMatchObject({
+    htmlContent: html,
+    statusCode: 200,
+    url: "https://example.com/",
+    pdf: undefined,
+  });
+  expect(Buffer.compare(result.screenshot!, screenshot)).toBe(0);
+}
+
+describe("remoteCrawler.fetchPage", () => {
+  it("returns the page before the parse arrives", async () => {
+    const sandbox = sandboxResponds();
+    writePage(sandbox);
+    sandbox.write(jsonPart("capturesEnd", {}));
+
+    const result = await remoteCrawler.fetchPage(ctx, opts);
+    expectPage(result);
+
+    sandbox.write(jsonPart("parsed", parsed), true);
+    sandbox.close();
+    await expect(result.parsed).resolves.toEqual(parsed);
   });
 
-  expect(page).toMatchObject({
-    statusCode: 200,
-    url: "https://www.instagram.com/p/abc/",
-    coverImageUrl: "https://cdn.example.com/full.jpg",
-    parsed: { metadata: { title: "A post" } },
+  it("reads a sandbox that doesn't send capturesEnd", async () => {
+    const sandbox = sandboxResponds();
+    writePage(sandbox);
+    sandbox.write(jsonPart("parsed", parsed), true);
+    sandbox.close();
+
+    const result = await remoteCrawler.fetchPage(ctx, opts);
+    expectPage(result);
+    await expect(result.parsed).resolves.toEqual(parsed);
+  });
+
+  it("rejects the parse when another part follows capturesEnd", async () => {
+    const sandbox = sandboxResponds();
+    writePage(sandbox);
+    sandbox.write(jsonPart("capturesEnd", {}));
+    sandbox.write({ name: "html", contentType: "text/html", data: html });
+    sandbox.write(jsonPart("parsed", parsed), true);
+    sandbox.close();
+
+    const result = await remoteCrawler.fetchPage(ctx, opts);
+    await expect(result.parsed).rejects.toThrow('Unexpected "html" part');
+  });
+
+  it("passes on the page's cover image", async () => {
+    const sandbox = sandboxResponds();
+    sandbox.write(
+      jsonPart("page", {
+        statusCode: 200,
+        url: "https://www.instagram.com/p/abc/",
+        coverImageUrl: "https://cdn.example.com/full.jpg",
+      }),
+    );
+    sandbox.write(jsonPart("parsed", parsed), true);
+    sandbox.close();
+
+    const result = await remoteCrawler.fetchPage(ctx, opts);
+    expect(result.coverImageUrl).toBe("https://cdn.example.com/full.jpg");
   });
 });
