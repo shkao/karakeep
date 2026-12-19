@@ -95,7 +95,7 @@ test("refreshes saved image URLs while the reader stays open", async () => {
   const token = new URL(image.src).searchParams.get("token")!;
   expect(
     verifySignedToken(token, "test-secret", z.object({ assetId: z.string() })),
-  ).toEqual({ assetId: "chart" });
+  ).toMatchObject({ payload: { assetId: "chart" } });
   expect(getBookmark.mock.calls.length).toBeGreaterThan(1);
   view.unmount();
   client.clear();

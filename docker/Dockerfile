@@ -2,9 +2,9 @@
 # 1.19 for COPY --exclude, so builds don't depend on the frontend bundled with
 # the local Docker Engine.
 
-# Tracks the latest Node.js 24 release so security fixes land on the next
+# Tracks the latest Node.js 26 release so security fixes land on the next
 # build. Pass --build-arg NODE_VERSION=<x.y.z> to pin an exact release.
-ARG NODE_VERSION=24
+ARG NODE_VERSION=26
 
 ################# Monolith Builder ##############
 FROM rust:1-bookworm AS monolith_builder
@@ -27,9 +27,8 @@ WORKDIR /app
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 
-# Keep Corepack current enough to verify modern pnpm release signatures.
-# Pinned so the build doesn't pick up whatever corepack was published last.
-RUN npm install -g corepack@0.36.0 && corepack enable pnpm
+# pnpm switches itself to the version pinned in package.json's packageManager.
+RUN npm install -g pnpm@11
 
 RUN apt-get update \
     && apt-get install --no-install-recommends -y \
@@ -176,16 +175,24 @@ EXPOSE 3000
 ######################
 # Install runtime deps
 ######################
-# ca-certificates, wget and xz-utils are for s6-overlay; curl for yt-dlp.
+# ca-certificates, wget and xz-utils are for s6-overlay; curl for yt-dlp;
+# libjemalloc2 for the web server (see svc-web/run), linked to a fixed path
+# since the library's directory depends on the architecture; poppler-utils
+# (pdftoppm) renders PDF screenshots, with fonts-urw-base35 standing in for
+# the standard PDF fonts and poppler-data for CJK text when a PDF doesn't
+# embed its fonts.
 RUN apt-get update \
     && apt-get install --no-install-recommends -y \
         ca-certificates \
         curl \
         ffmpeg \
-        ghostscript \
-        graphicsmagick \
+        fonts-urw-base35 \
+        libjemalloc2 \
+        poppler-data \
+        poppler-utils \
         wget \
         xz-utils \
+    && ln -s "$(dpkg -L libjemalloc2 | grep '/libjemalloc.so.2$')" /usr/local/lib/libjemalloc.so.2 \
     && rm -rf /var/lib/apt/lists/*
 
 ######################

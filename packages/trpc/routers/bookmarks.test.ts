@@ -117,7 +117,9 @@ describe("Bookmark Routes", () => {
         serverConfig.signingSecret(),
         zAssetSignedTokenSchema,
       ),
-    ).toMatchObject({ assetId: "reader-expiry-image", userId: owner.id });
+    ).toMatchObject({
+      payload: { assetId: "reader-expiry-image", userId: owner.id },
+    });
   });
 
   test<CustomTestContext>("serves article images with authorized URLs without persisting tokens", async ({
@@ -168,7 +170,9 @@ describe("Bookmark Routes", () => {
           serverConfig.signingSecret(),
           zAssetSignedTokenSchema,
         ),
-      ).toMatchObject({ assetId: "article-image", userId: owner.id });
+      ).toMatchObject({
+        payload: { assetId: "article-image", userId: owner.id },
+      });
       expect(result.content.htmlContent).toContain(
         'src="/api/assets/another-bookmarks-image"',
       );

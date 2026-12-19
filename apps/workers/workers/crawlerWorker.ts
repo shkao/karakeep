@@ -21,9 +21,8 @@ import * as path from "node:path";
 import * as os from "os";
 import { Transform } from "stream";
 import { pipeline } from "stream/promises";
-import { dataUriToBuffer } from "data-uri-to-buffer";
-import type { MimeBuffer } from "data-uri-to-buffer";
 import { and, eq, sql } from "drizzle-orm";
+import { fileTypeFromFile } from "file-type";
 
 import type { AssetMetadata, ZCrawlLinkRequest } from "@karakeep/shared-server";
 import { db } from "@karakeep/db";
@@ -44,7 +43,6 @@ import {
   IMAGE_ASSET_TYPES,
   newAssetId,
   OpenAIQueue,
-  optimizeBannerImage,
   QuotaService,
   readAsset,
   saveAsset,
@@ -92,7 +90,6 @@ import {
 } from "./utils/articleImages";
 import { getGlobalBrowser } from "./utils/browser";
 import {
-  normalizeContentType,
   redactUrlCredentials,
   shouldRetryCrawlStatusCode,
   truncateUrl,
@@ -989,10 +986,9 @@ export const crawlAndParseUrl = traced(
                 AbortSignal.timeout(10_000),
               ]),
             };
-            const image = await fetchImage(
+            const image = await fetchArticleImage(
               imageContext,
               imageUrl,
-              "article image",
               maxBytes - downloadedBytes,
               (bytes) => {
                 downloadedBytes += bytes;
@@ -1626,70 +1622,25 @@ function storeCapturedAsset(
   });
 }
 
-/**
- * SingleFile / precrawled archives inline images as `data:` URIs, so the image
- * URL metascraper extracts can be a base64 blob rather than something fetchable
- * over the network. Decode it locally instead of failing on the unsupported
- * protocol.
- */
-function decodeDataUriImage(ctx: CrawlContext, url: string) {
-  const { log } = ctx;
-  const maxBytes = serverConfig.maxAssetSizeMb * 1024 * 1024;
-
-  // Guardrail 1: cap the size *before* decoding into memory. base64 encodes 3
-  // bytes per 4 chars, so a URI longer than 4/3 the limit (plus header slack)
-  // must decode past it; the exact check below handles the rest.
-  if (url.length > Math.ceil((maxBytes * 4) / 3) + 1024) {
-    log.warn(
-      `Skipping data URI image: encoded size (${url.length} chars) exceeds maximum allowed size of ${serverConfig.maxAssetSizeMb}MB`,
-    );
-    return null;
-  }
-
-  let asset: MimeBuffer;
-  try {
-    asset = dataUriToBuffer(url);
-  } catch (e) {
-    log.error(`Failed to decode data URI image: ${e}`);
-    return null;
-  }
-
-  // Guardrail 2: never trust the declared mediatype for anything but the raster
-  // image types we actually serve as banners. Rejects svg/html/etc.;
-  // saveAsset's SUPPORTED_ASSET_TYPES check is the backstop.
-  const contentType = normalizeContentType(asset.type);
-  if (!contentType || !IMAGE_ASSET_TYPES.has(contentType)) {
-    log.warn(
-      `Skipping data URI image with unsupported content type: ${contentType}`,
-    );
-    return null;
-  }
-
-  if (asset.byteLength > maxBytes) {
-    log.warn(
-      `Skipping data URI image: decoded size (${asset.byteLength} bytes) exceeds maximum allowed size of ${serverConfig.maxAssetSizeMb}MB`,
-    );
-    return null;
-  }
-
-  return { image: asset, contentType };
-}
-
-async function fetchImage(
+/** Reads an article image into memory, failing once it exceeds maxBytes. */
+async function fetchArticleImage(
   ctx: CrawlContext,
   url: string,
-  label = "banner image",
-  maxBytes = serverConfig.maxAssetSizeMb * 1024 * 1024,
-  onChunk?: (bytes: number) => void,
+  maxBytes: number,
+  onChunk: (bytes: number) => void,
 ) {
-  const { contentType, body } = await crawler.fetchAsset(ctx, url, label);
-  // Grows in place as chunks arrive, so the banner is never held twice in memory.
+  const { contentType, body } = await crawler.fetchAsset(
+    ctx,
+    url,
+    "article image",
+  );
+  // Grows in place as chunks arrive, so the image is never held twice in memory.
   const buffer = new ArrayBuffer(0, { maxByteLength: maxBytes });
   const bytes = new Uint8Array(buffer);
   for await (const chunk of body) {
     ctx.abortSignal.throwIfAborted();
     const data = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-    onChunk?.(data.length);
+    onChunk(data.length);
     const offset = buffer.byteLength;
     if (offset + data.length > maxBytes) {
       throw new Error(
@@ -1715,14 +1666,10 @@ const downloadAndStoreBanner = traced(
       "bookmark.domain": getBookmarkDomain(url),
     });
     try {
-      const banner = url.startsWith("data:")
-        ? decodeDataUriImage(ctx, url)
-        : await fetchImage(ctx, url);
-      if (!banner) {
+      const toStore = await crawler.fetchBanner(ctx, url);
+      if (!toStore) {
         return null;
       }
-      const toStore =
-        (await optimizeBannerImage(banner.image, banner.contentType)) ?? banner;
       // The crawl might have timed out while converting the banner.
       ctx.abortSignal.throwIfAborted();
       const assetId = await saveBufferAsset(
@@ -1752,7 +1699,7 @@ const downloadAndStoreBanner = traced(
 
 const downloadAndStoreFile = traced(
   "downloadAndStoreFile",
-  async (ctx: CrawlContext, url: string, fileType: string) => {
+  async (ctx: CrawlContext, url: string, fileType: "image" | "pdf") => {
     const { userId, abortSignal, log } = ctx;
     setSpanAttributes({
       "bookmark.url": url,
@@ -1761,11 +1708,7 @@ const downloadAndStoreFile = traced(
     });
     let assetPath: string | undefined;
     try {
-      const { contentType, body } = await crawler.fetchAsset(
-        ctx,
-        url,
-        fileType,
-      );
+      const { body } = await crawler.fetchAsset(ctx, url, fileType);
 
       const assetId = newAssetId();
       assetPath = path.join(os.tmpdir(), assetId);
@@ -1797,6 +1740,21 @@ const downloadAndStoreFile = traced(
         contentLengthEnforcer,
         fsSync.createWriteStream(assetPath),
       );
+
+      // Like the upload route, trust the bytes rather than the server's
+      // Content-Type: the asset gets parsed and rendered as the type it's
+      // stored with.
+      const contentType = (await fileTypeFromFile(assetPath))?.mime;
+      const isExpectedType =
+        fileType === "pdf"
+          ? contentType === ASSET_TYPES.APPLICATION_PDF
+          : contentType !== undefined && IMAGE_ASSET_TYPES.has(contentType);
+      if (!contentType || !isExpectedType) {
+        log.warn(
+          `The downloaded ${fileType} is actually ${contentType ?? "of an unknown type"}, not storing it`,
+        );
+        return null;
+      }
 
       // Check storage quota before saving the asset
       const { data: quotaApproved, error: quotaError } = await tryCatch(
