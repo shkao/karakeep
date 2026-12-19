@@ -244,6 +244,7 @@ const allEnv = z.object({
   ASSET_STORE_S3_ACCESS_KEY_ID: z.string().optional(),
   ASSET_STORE_S3_SECRET_ACCESS_KEY: z.string().optional(),
   ASSET_STORE_S3_FORCE_PATH_STYLE: stringBool("false"),
+  ASSET_STORE_S3_PRESIGNED_URLS: stringBool("false"),
 
   // Rate limiting configuration
   RATE_LIMITING_ENABLED: stringBool("false"),
@@ -358,6 +359,7 @@ const allEnv = z.object({
 
   // Database configuration
   DB_WAL_MODE: stringBool("false"),
+  DB_CACHE_SIZE_MB: z.coerce.number().int().positive().default(16),
 
   // OpenTelemetry tracing configuration
   OTEL_TRACING_ENABLED: stringBool("false"),
@@ -619,6 +621,7 @@ const serverConfigSchema = allEnv.transform((val, ctx) => {
         accessKeyId: val.ASSET_STORE_S3_ACCESS_KEY_ID,
         secretAccessKey: val.ASSET_STORE_S3_SECRET_ACCESS_KEY,
         forcePathStyle: val.ASSET_STORE_S3_FORCE_PATH_STYLE,
+        presignedUrls: val.ASSET_STORE_S3_PRESIGNED_URLS,
       },
     },
     prometheus: {
@@ -667,6 +670,7 @@ const serverConfigSchema = allEnv.transform((val, ctx) => {
     },
     database: {
       walMode: val.DB_WAL_MODE,
+      cacheSizeMb: val.DB_CACHE_SIZE_MB,
     },
     tracing: {
       enabled: val.OTEL_TRACING_ENABLED,
