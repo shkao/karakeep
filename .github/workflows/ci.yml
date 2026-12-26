@@ -58,6 +58,9 @@ jobs:
       - name: Format
         run: pnpm format
 
+      - name: Check configuration docs
+        run: pnpm docs:config --check
+
   typecheck:
     runs-on: ubuntu-latest
     steps:
@@ -70,10 +73,9 @@ jobs:
 
       - name: Typecheck
         run: pnpm typecheck
-  tests:
-    # Playwright 1.59 can't install Chromium on Ubuntu 26.04, which
-    # ubuntu-latest now points to.
-    runs-on: ubuntu-24.04
+
+  unit-tests:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4.3.1
         with:
@@ -83,8 +85,8 @@ jobs:
         uses: $/tooling/github/setup
 
       # Each package starts its own Vitest worker pool. Starting all eight at
-      # once can time out the first auth test on 4 vCPUs. The plugins tests
-      # aren't run, and the e2e tests have their own job.
+      # once can time out the first auth test on 4 vCPUs.
+      # The plugins tests aren't run, and the e2e tests have their own job.
       - name: Unit Tests
         run: >-
           pnpm exec turbo run test --concurrency=3 --log-order=grouped
@@ -99,9 +101,10 @@ jobs:
 
   # E2E takes most of CI's time, so it runs after merging and on demand
   # instead of gating every PR.
-  e2e:
+  e2e-tests:
     if: github.event_name != 'pull_request'
-    # Playwright 1.59 can't install Chromium on ubuntu-latest (26.04).
+    # Playwright 1.59 can't install Chromium on Ubuntu 26.04, which
+    # ubuntu-latest now points to.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4.3.1
@@ -142,8 +145,8 @@ jobs:
           fi
           echo "KARAKEEP_CHROME_IMAGE=${image}:${version}-${revision}" >> "$GITHUB_ENV"
 
-      # The e2e images are built and pulled in the background while the unit
-      # tests run, and waited on right before the e2e tests.
+      # The e2e images are built and pulled in the background during the setup,
+      # and waited on right before the e2e tests.
       - name: Build E2E web image
         id: e2e-web-image
         background: true
@@ -178,18 +181,22 @@ jobs:
             docker compose build chrome
           fi
 
+      # Only what the e2e tests (and the browser extension build they test) need,
+      # a small part of the monorepo's dependencies.
       - name: Setup
         uses: $/tooling/github/setup
+        with:
+          install-args: --filter @karakeep/e2e_tests... --filter @karakeep/browser-extension...
 
-      # Installed in the background, and waited on with the e2e images.
+      # Without --with-deps: the runner image already has the libraries that
+      # Chromium needs. Full Chromium (not --only-shell) is required because
+      # chromium_headless_shell cannot load unpacked browser extensions.
       - name: Install Playwright Chromium
-        id: playwright
-        background: true
         working-directory: packages/e2e_tests
-        run: pnpm exec playwright install --with-deps chromium
+        run: pnpm exec playwright install chromium
 
-      - name: Wait for Playwright and the E2E images
-        wait: [playwright, e2e-web-image, e2e-pulled-images]
+      - name: Wait for the E2E images
+        wait: [e2e-web-image, e2e-pulled-images]
 
       # Vitest starts the slowest test files first when it has their timings
       # from earlier runs, and the largest files first otherwise. Each run
@@ -215,6 +222,7 @@ jobs:
           name: e2e-docker-logs-${{ github.sha }}-${{ github.run_attempt }}
           path: packages/e2e_tests/setup/docker-logs/
           retention-days: 7
+
   open-api-spec:
     runs-on: ubuntu-latest
     steps:
@@ -241,4 +249,25 @@ jobs:
             exit 1
           else
             echo "✅ Generated files are up to date!"
+          fi
+  db-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Setup
+        uses: $/tooling/github/setup
+
+      - name: Generate migrations
+        run: pnpm db:generate
+
+      - name: Check for changes
+        run: |
+          if [[ -n "$(git status --porcelain packages/db)" ]]; then
+            echo "Error: packages/db/schema.ts has changes without a migration."
+            echo "Run: pnpm db:generate --name <description_of_change>"
+            git status --porcelain packages/db
+            exit 1
           fi

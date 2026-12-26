@@ -15,6 +15,7 @@ import {
   SettingsNavigationRow,
   SettingsScreen,
   SettingsSeparator,
+  SettingsToggleRow,
   SettingsValueRow,
 } from "@/components/settings/settings-list";
 import { UserProfileHeader } from "@/components/settings/UserProfileHeader";
@@ -33,6 +34,7 @@ import {
   getTranslatedUploadQualityLabel,
 } from "@/lib/settings-display";
 import useAppSettings from "@/lib/settings";
+import { useUpdateUserSettingsOptimistic } from "@/lib/userSettings";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { langNameMappings } from "@karakeep/shared/langs";
@@ -47,6 +49,8 @@ export default function Settings() {
   const actions = useCommonActions();
   const offlineLibrary = useOfflineLibrary(getOfflineLibraryScope(settings));
   const { data, error } = useQuery(api.users.whoami.queryOptions());
+  const { data: userSettings } = useQuery(api.users.settings.queryOptions());
+  const updateUserSettings = useUpdateUserSettingsOptimistic();
   const { data: serverVersion } = useServerVersion();
   const clientConfig = useClientConfig();
   const showSubscription =
@@ -140,6 +144,7 @@ export default function Settings() {
         image={data?.image}
         name={data?.name}
         email={data?.email}
+        onPress={() => router.push("/dashboard/settings/profile")}
       />
 
       <SettingsGroup>
@@ -171,6 +176,17 @@ export default function Settings() {
           value={getBookmarkViewLabels()[settings.defaultBookmarkView]}
         />
         <SettingsSeparator />
+        <SettingsToggleRow
+          disabled={!userSettings}
+          label={t("settings.show_archived")}
+          onValueChange={(show) =>
+            updateUserSettings({
+              archiveDisplayBehaviour: show ? "show" : "hide",
+            })
+          }
+          value={userSettings?.archiveDisplayBehaviour === "show"}
+        />
+        <SettingsSeparator />
         <SettingsNavigationRow
           label={t("headers.reader_settings")}
           onPress={() => router.push("/dashboard/settings/reading")}
@@ -198,6 +214,11 @@ export default function Settings() {
           label={t("settings.downloads")}
           onPress={() => router.push("/dashboard/settings/offline")}
           value={String(offlineLibrary.length)}
+        />
+        <SettingsSeparator />
+        <SettingsNavigationRow
+          label={t("headers.rss_feeds")}
+          onPress={() => router.push("/dashboard/settings/feeds")}
         />
         <SettingsSeparator />
         <SettingsNavigationRow

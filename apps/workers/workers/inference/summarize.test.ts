@@ -2,12 +2,12 @@ import { eq } from "drizzle-orm";
 import { beforeEach, expect, test, vi } from "vitest";
 
 import type { ZOpenAIRequest } from "@karakeep/shared-server";
-import type { InferenceClient } from "@karakeep/shared/inference";
+import type { InferenceClient } from "@karakeep/shared-server/inference";
 import type { DequeuedJob } from "@karakeep/shared/queueing";
 import { db } from "@karakeep/db";
 import { bookmarkLinks, bookmarks, users } from "@karakeep/db/schema";
 import serverConfig from "@karakeep/shared/config";
-import { summarizeContent } from "@karakeep/shared/ollamaSummary";
+import { summarizeContent } from "@karakeep/shared-server/ollamaSummary";
 import { BookmarkTypes } from "@karakeep/shared/types/bookmarks";
 
 import { runSummarization } from "./summarize";
@@ -23,7 +23,7 @@ vi.mock("@karakeep/shared-server", async (original) => ({
   triggerSearchReindex: vi.fn(),
 }));
 
-vi.mock("@karakeep/shared/ollamaSummary", () => ({
+vi.mock("@karakeep/shared-server/ollamaSummary", () => ({
   summarizeContent: vi.fn(),
 }));
 

@@ -27,7 +27,7 @@ describe("without a native Intl.PluralRules", () => {
   const sameCldr = SUPPORTED_LANGUAGES.filter((lang) => {
     const tag = getLanguageTag(lang);
     const categories = (rules: Intl.PluralRules) =>
-      rules.resolvedOptions().pluralCategories.toSorted().join();
+      [...rules.resolvedOptions().pluralCategories].sort().join();
     return (
       categories(new Intl.PluralRules(tag)) ===
       categories(new NativePluralRules(tag))

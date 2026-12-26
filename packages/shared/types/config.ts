@@ -52,6 +52,9 @@ export const zClientConfigSchema = z.object({
   problemReports: z.object({
     enabled: z.boolean(),
   }),
+  referrals: z.object({
+    enabled: z.boolean(),
+  }),
   serverVersion: z.string().optional(),
   disableNewReleaseCheck: z.boolean(),
 });
