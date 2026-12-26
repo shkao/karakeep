@@ -164,11 +164,12 @@ async function runWorker(job: DequeuedJob<ZVideoRequest>) {
   const assetPath = result.path;
 
   // Get file size and check quota before saving
-  const stats = await fs.promises.stat(assetPath);
-  const fileSize = stats.size;
-  const contentType = await probeContentType(assetPath, job.abortSignal);
-
+  let savedToStore = false;
   try {
+    const stats = await fs.promises.stat(assetPath);
+    const fileSize = stats.size;
+    const contentType = await probeContentType(assetPath, job.abortSignal);
+
     const quotaApproved = await QuotaService.checkStorageQuota(
       db,
       userId,
@@ -182,6 +183,7 @@ async function runWorker(job: DequeuedJob<ZVideoRequest>) {
       metadata: { contentType },
       quotaApproved,
     });
+    savedToStore = true;
 
     await db.transaction((txn) => {
       updateAsset(
@@ -203,20 +205,27 @@ async function runWorker(job: DequeuedJob<ZVideoRequest>) {
     logger.info(
       `[VideoCrawler][${jobId}] Finished downloading video from "${url}" and adding it to the database`,
     );
-    if (serverConfig.videoArticle.enabled) {
-      await VideoArticleQueue.enqueue(
-        { bookmarkId },
-        { idempotencyKey: `video-article:${bookmarkId}`, groupId: userId },
-      );
-    }
   } catch (error) {
+    if (savedToStore) {
+      await silentDeleteAsset(userId, videoAssetId);
+    }
     if (error instanceof StorageQuotaError) {
       logger.warn(
         `[VideoCrawler][${jobId}] Skipping video storage due to quota exceeded: ${error.message}`,
       );
-      await deleteVideoFile(jobId, videoAssetId);
       return;
     }
     throw error;
+  } finally {
+    await deleteVideoFile(jobId, videoAssetId);
+  }
+
+  // Outside the try, whose catch deletes the saved video: by now the database
+  // points to it, so a failed enqueue mustn't remove it.
+  if (serverConfig.videoArticle.enabled) {
+    await VideoArticleQueue.enqueue(
+      { bookmarkId },
+      { idempotencyKey: `video-article:${bookmarkId}`, groupId: userId },
+    );
   }
 }

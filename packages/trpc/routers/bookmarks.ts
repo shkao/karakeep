@@ -1,4 +1,4 @@
-import { experimental_trpcMiddleware, TRPCError } from "@trpc/server";
+import { TRPCError } from "@trpc/server";
 import { and, eq, gt, gte, inArray, lt, or } from "drizzle-orm";
 import { z } from "zod";
 
@@ -36,14 +36,14 @@ import serverConfig from "@karakeep/shared/config";
 import {
   EmbeddingClientFactory,
   InferenceClientFactory,
-} from "@karakeep/shared/inference";
+} from "@karakeep/shared-server/inference";
 import logger from "@karakeep/shared/logger";
-import { summarizeContent } from "@karakeep/shared/ollamaSummary";
+import { summarizeContent } from "@karakeep/shared-server/ollamaSummary";
 import { EnqueueOptions } from "@karakeep/shared/queueing";
 import { getRateLimitClient } from "@karakeep/shared/ratelimiting";
 import { FilterQuery, getSearchClient } from "@karakeep/shared/search";
 import { parseSearchQuery } from "@karakeep/shared/searchQueryParser";
-import { buildSummarizationInput } from "@karakeep/shared/summarization";
+import { buildSummarizationInput } from "@karakeep/shared-server/summarization";
 import type {
   ZBookmarkContent,
   ZBookmarkSource,
@@ -78,12 +78,16 @@ import {
   router,
 } from "../index";
 import { RuleEngine } from "../lib/ruleEngine";
-import { getBookmarkIdsFromMatcher } from "../lib/search";
+import { getBookmarkIdsFromMatcher } from "../lib/searchFilters";
 import { reciprocalRankFusion } from "../lib/searchRanking";
 import { isCaptureBlocked } from "../lib/linkPreview";
 import { Asset } from "../models/assets";
-import { BareBookmark, Bookmark } from "../models/bookmarks";
+import { Bookmark } from "../models/bookmarks";
 import { WebhooksService } from "../models/webhooks.service";
+import {
+  ensureBookmarkAccess,
+  ensureBookmarkOwnership,
+} from "../middlewares/bookmarkAuth";
 
 const bookmarksProcedure = createScopedAuthedProcedure("bookmarks");
 const HYBRID_CANDIDATES_PER_SOURCE = MAX_NUM_BOOKMARKS_PER_PAGE;
@@ -94,42 +98,6 @@ const HYBRID_CANDIDATES_PER_SOURCE = MAX_NUM_BOOKMARKS_PER_PAGE;
  * `(1 + cosine) / 2`), so this drops anything below ~0.2 cosine similarity.
  */
 const SEMANTIC_SCORE_THRESHOLD = 0.6;
-
-export const ensureBookmarkOwnership = experimental_trpcMiddleware<{
-  ctx: AuthedContext;
-  input: { bookmarkId: string };
-}>().create(async (opts) => {
-  const bookmark = await BareBookmark.bareFromId(
-    opts.ctx,
-    opts.input.bookmarkId,
-  );
-  bookmark.ensureOwnership();
-
-  return opts.next({
-    ctx: {
-      ...opts.ctx,
-      bookmark,
-    },
-  });
-});
-
-export const ensureBookmarkAccess = experimental_trpcMiddleware<{
-  ctx: AuthedContext;
-  input: { bookmarkId: string };
-}>().create(async (opts) => {
-  // Throws if bookmark doesn't exist or user doesn't have access
-  const bookmark = await BareBookmark.bareFromId(
-    opts.ctx,
-    opts.input.bookmarkId,
-  );
-
-  return opts.next({
-    ctx: {
-      ...opts.ctx,
-      bookmark,
-    },
-  });
-});
 
 async function attemptToDedupLink(ctx: AuthedContext, url: string) {
   const result = await ctx.db
@@ -1051,8 +1019,8 @@ export const bookmarksAppRouter = router({
       }),
     )
     .output(zBookmarkSchema)
-    .use(ensureBookmarkAccess)
     .query(async ({ input, ctx }) => {
+      // Bookmark.fromId enforces existence and access control (NOT_FOUND on denial).
       return (
         await Bookmark.fromId(ctx, input.bookmarkId, input.includeContent)
       ).asZBookmark();
@@ -1066,8 +1034,8 @@ export const bookmarksAppRouter = router({
       }),
     )
     .output(zBookmarkReadableContentSchema)
-    .use(ensureBookmarkAccess)
     .query(async ({ input, ctx }) => {
+      // Bookmark.fromId enforces existence and access control (NOT_FOUND on denial).
       return (
         await Bookmark.fromId(ctx, input.bookmarkId, /* includeContent: */ true)
       ).asReadableContent(input.format);
@@ -1103,15 +1071,15 @@ export const bookmarksAppRouter = router({
         });
       }
 
-      const filter: FilterQuery[] = parsedQuery.matcher
-        ? [
-            {
-              type: "in",
-              field: "id",
-              values: await getBookmarkIdsFromMatcher(ctx, parsedQuery.matcher),
-            },
-          ]
-        : [];
+      const filter: FilterQuery[] = [];
+      if (parsedQuery.matcher || input.scope) {
+        const ids = await getBookmarkIdsFromMatcher(
+          ctx,
+          parsedQuery.matcher,
+          input.scope,
+        );
+        filter.push({ type: "in", field: "id", values: ids });
+      }
 
       /**
        * preserve legacy behaviour
@@ -1135,6 +1103,7 @@ export const bookmarksAppRouter = router({
           userId: ctx.user.id,
           query: parsedQuery.text,
           filter,
+          rankByRelevance: sortOrder === "relevance",
           sort: [{ field: "createdAt", order: createdAtSortOrder }],
           limit,
           ...(searchOffset !== undefined ? { offset: searchOffset } : {}),

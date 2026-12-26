@@ -9,11 +9,11 @@ import {
   ZOpenAIRequest,
 } from "@karakeep/shared-server";
 import serverConfig from "@karakeep/shared/config";
-import { InferenceClient } from "@karakeep/shared/inference";
+import { InferenceClient } from "@karakeep/shared-server/inference";
 import logger from "@karakeep/shared/logger";
-import { summarizeContent } from "@karakeep/shared/ollamaSummary";
+import { summarizeContent } from "@karakeep/shared-server/ollamaSummary";
 import { DequeuedJob } from "@karakeep/shared/queueing";
-import { buildSummarizationInput } from "@karakeep/shared/summarization";
+import { buildSummarizationInput } from "@karakeep/shared-server/summarization";
 import { BookmarkTypes } from "@karakeep/shared/types/bookmarks";
 import { Bookmark } from "@karakeep/trpc/models/bookmarks";
 
