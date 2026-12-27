@@ -23,10 +23,19 @@ import {
 } from "@karakeep/db/schema";
 import * as sharedServer from "@karakeep/shared-server";
 import serverConfig from "@karakeep/shared/config";
-import type { InferenceClient } from "@karakeep/shared/inference";
-import { InferenceClientFactory } from "@karakeep/shared/inference";
-import { BookmarkTypes } from "@karakeep/shared/types/bookmarks";
-import { verifySignedToken } from "@karakeep/shared/signedTokens";
+import type { InferenceClient } from "@karakeep/shared-server/inference";
+import { InferenceClientFactory } from "@karakeep/shared-server/inference";
+import {
+  BookmarkTypes,
+  MAX_BOOKMARK_ASSET_CONTENT_LENGTH,
+  MAX_BOOKMARK_AUTHOR_LENGTH,
+  MAX_BOOKMARK_DESCRIPTION_LENGTH,
+  MAX_BOOKMARK_FILE_NAME_LENGTH,
+  MAX_BOOKMARK_PUBLISHER_LENGTH,
+  MAX_BOOKMARK_URL_LENGTH,
+  MAX_BOOKMARK_SUMMARY_LENGTH,
+} from "@karakeep/shared/types/bookmarks";
+import { verifySignedToken } from "@karakeep/shared-server/signedTokens";
 import { zAssetSignedTokenSchema } from "@karakeep/shared/types/assets";
 import { readAsset as readStoredAsset } from "../../shared-server/src/assetdb";
 
@@ -592,6 +601,47 @@ describe("Bookmark Routes", () => {
     }
   });
 
+  test<CustomTestContext>("rssFeedId filter paginates past bookmarks imported more than once", async ({
+    apiCallers,
+    db,
+  }) => {
+    const api = apiCallers[0].bookmarks;
+    const feedId = await createTestFeed(
+      apiCallers[0],
+      "Test Feed",
+      "https://rss-feed.com",
+    );
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const bookmark = await api.createBookmark({
+        url: `https://rss-feed.com/${i}`,
+        type: BookmarkTypes.LINK,
+        createdAt: new Date(Date.UTC(2026, 0, 10 - i)),
+      });
+      ids.push(bookmark.id);
+    }
+    // The newest bookmark comes from two feed entries with the same link.
+    await db.insert(rssFeedImportsTable).values(
+      [ids[0], ...ids].map((bookmarkId, i) => ({
+        rssFeedId: feedId,
+        entryId: `entry-${i}`,
+        bookmarkId,
+      })),
+    );
+
+    const page1 = await api.getBookmarks({ rssFeedId: feedId, limit: 2 });
+    expect(page1.bookmarks.map((b) => b.id)).toEqual([ids[0], ids[1]]);
+    expect(page1.nextCursor).not.toBeNull();
+
+    const page2 = await api.getBookmarks({
+      rssFeedId: feedId,
+      limit: 2,
+      cursor: page1.nextCursor,
+    });
+    expect(page2.bookmarks.map((b) => b.id)).toEqual([ids[2]]);
+    expect(page2.nextCursor).toBeNull();
+  });
+
   test<CustomTestContext>("update tags", async ({ apiCallers }) => {
     const api = apiCallers[0].bookmarks;
     const createdBookmark = await api.createBookmark({
@@ -925,6 +975,94 @@ describe("Bookmark Routes", () => {
     expect(bookmark.content.text).toEqual("WORLD HELLO");
   });
 
+  describe("field length limits", () => {
+    const tooLong = (max: number) => "a".repeat(max + 1);
+    const longUrl = `https://example.com/#${tooLong(MAX_BOOKMARK_URL_LENGTH)}`;
+
+    test<CustomTestContext>("create rejects oversized fields", async ({
+      apiCallers,
+    }) => {
+      const api = apiCallers[0].bookmarks;
+      const text = { type: BookmarkTypes.TEXT, text: "text" } as const;
+      const asset = {
+        type: BookmarkTypes.ASSET,
+        assetType: "pdf",
+        assetId: "asset-id",
+      } as const;
+
+      for (const input of [
+        { type: BookmarkTypes.LINK, url: longUrl } as const,
+        { ...text, summary: tooLong(MAX_BOOKMARK_SUMMARY_LENGTH) },
+        { ...text, sourceUrl: tooLong(MAX_BOOKMARK_URL_LENGTH) },
+        { ...asset, sourceUrl: tooLong(MAX_BOOKMARK_URL_LENGTH) },
+        { ...asset, fileName: tooLong(MAX_BOOKMARK_FILE_NAME_LENGTH) },
+      ]) {
+        await expect(api.createBookmark(input)).rejects.toThrow(/too_big/);
+      }
+    });
+
+    test<CustomTestContext>("update rejects oversized fields and accepts the maximum", async ({
+      apiCallers,
+    }) => {
+      const api = apiCallers[0].bookmarks;
+      const { id: bookmarkId } = await api.createBookmark({
+        type: BookmarkTypes.LINK,
+        url: "https://example.com",
+      });
+
+      for (const [field, max] of [
+        ["summary", MAX_BOOKMARK_SUMMARY_LENGTH],
+        ["description", MAX_BOOKMARK_DESCRIPTION_LENGTH],
+        ["author", MAX_BOOKMARK_AUTHOR_LENGTH],
+        ["publisher", MAX_BOOKMARK_PUBLISHER_LENGTH],
+      ] as const) {
+        await expect(
+          api.updateBookmark({ bookmarkId, [field]: tooLong(max) }),
+        ).rejects.toThrow(/too_big/);
+        await api.updateBookmark({ bookmarkId, [field]: "a".repeat(max) });
+      }
+      await expect(
+        api.updateBookmark({ bookmarkId, url: longUrl }),
+      ).rejects.toThrow(/too_big/);
+      await expect(
+        api.updateBookmark({
+          bookmarkId,
+          assetContent: tooLong(MAX_BOOKMARK_ASSET_CONTENT_LENGTH),
+        }),
+      ).rejects.toThrow(/too_big/);
+    });
+
+    test<CustomTestContext>("stored values over the limits stay readable and don't block other edits", async ({
+      apiCallers,
+      db,
+    }) => {
+      const api = apiCallers[0].bookmarks;
+      const { id: bookmarkId } = await api.createBookmark({
+        type: BookmarkTypes.LINK,
+        url: "https://example.com",
+      });
+      // Crawling and AI summaries aren't bound by the request limits.
+      const summary = tooLong(MAX_BOOKMARK_SUMMARY_LENGTH);
+      const description = tooLong(MAX_BOOKMARK_DESCRIPTION_LENGTH);
+      await db
+        .update(bookmarks)
+        .set({ summary })
+        .where(eq(bookmarks.id, bookmarkId));
+      await db
+        .update(bookmarkLinks)
+        .set({ description })
+        .where(eq(bookmarkLinks.id, bookmarkId));
+
+      await api.updateBookmark({ bookmarkId, title: "New title" });
+
+      expect(await api.getBookmark({ bookmarkId })).toMatchObject({
+        title: "New title",
+        summary,
+        content: { description },
+      });
+    });
+  });
+
   test<CustomTestContext>("privacy", async ({ apiCallers }) => {
     const user1Bookmark = await apiCallers[0].bookmarks.createBookmark({
       type: BookmarkTypes.LINK,
@@ -1194,12 +1332,14 @@ describe("Bookmark Routes", () => {
     }
   });
 
-  // Ensure that the pagination returns all the results
+  // Ensure that pagination returns all results in exact order for both desc and asc,
+  // including tie-breaking on same-second timestamps
   test<CustomTestContext>("pagination", async ({ apiCallers, db }) => {
     const user = await apiCallers[0].users.whoami();
     let now = 100_000;
 
-    const bookmarkWithDate = (date_ms: number) => ({
+    const bookmarkWithDate = (date_ms: number, id?: string) => ({
+      ...(id ? { id } : {}),
       userId: user.id,
       createdAt: new Date(date_ms),
       type: BookmarkTypes.TEXT as const,
@@ -1212,20 +1352,38 @@ describe("Bookmark Routes", () => {
       now -= 1000;
       values.push(bookmarkWithDate(now));
     }
-    // Another ten but at the same second
+    // Another 14 at the same second, including mixed-case/underscore IDs to verify
+    // SQLite BINARY collation order matches the in-memory tie-breaker
     for (let i = 0; i < 10; i++) {
       values.push(bookmarkWithDate(now));
     }
-    // And then another one with a second afterwards
+    for (const id of ["tie_A", "tie_B", "tie_a", "tie_z"]) {
+      values.push(bookmarkWithDate(now, id));
+    }
+    // And then another 10 with a second in between
     for (let i = 0; i < 10; i++) {
       now -= 1000;
       values.push(bookmarkWithDate(now));
     }
-    // In total, we should have 31 bookmarks
+    // In total, we should have 35 bookmarks
 
     const inserted = await db.insert(bookmarks).values(values).returning();
 
-    const validateWithLimit = async (limit: number) => {
+    const compareIdsBinary = (a: string, b: string) =>
+      a < b ? -1 : a > b ? 1 : 0;
+
+    const expectedDesc = [...inserted]
+      .sort((a, b) => {
+        const timeDiff = b.createdAt.getTime() - a.createdAt.getTime();
+        return timeDiff !== 0 ? timeDiff : compareIdsBinary(b.id, a.id);
+      })
+      .map((b) => b.id);
+    const expectedAsc = [...expectedDesc].reverse();
+
+    const validateWithLimit = async (
+      limit: number,
+      sortOrder: "desc" | "asc",
+    ) => {
       const results: string[] = [];
       let cursor = undefined;
 
@@ -1236,6 +1394,7 @@ describe("Bookmark Routes", () => {
         const res = await apiCallers[0].bookmarks.getBookmarks({
           limit,
           cursor,
+          sortOrder,
           useCursorV2: true,
         });
         results.push(...res.bookmarks.map((b) => b.id));
@@ -1243,14 +1402,18 @@ describe("Bookmark Routes", () => {
         i++;
       } while (cursor && i < 100);
 
-      expect(results.sort()).toEqual(inserted.map((b) => b.id).sort());
+      expect(results).toEqual(
+        sortOrder === "desc" ? expectedDesc : expectedAsc,
+      );
     };
 
-    await validateWithLimit(1);
-    await validateWithLimit(2);
-    await validateWithLimit(3);
-    await validateWithLimit(10);
-    await validateWithLimit(100);
+    for (const sortOrder of ["desc", "asc"] as const) {
+      await validateWithLimit(1, sortOrder);
+      await validateWithLimit(2, sortOrder);
+      await validateWithLimit(3, sortOrder);
+      await validateWithLimit(10, sortOrder);
+      await validateWithLimit(100, sortOrder);
+    }
   });
 
   test<CustomTestContext>("getBookmark", async ({ apiCallers }) => {

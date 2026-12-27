@@ -9,7 +9,7 @@ import {
   createSignedToken,
   getAlignedExpiry,
   verifySignedToken,
-} from "@karakeep/shared/signedTokens";
+} from "@karakeep/shared-server/signedTokens";
 
 import ReaderView from "./ReaderView";
 

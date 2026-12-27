@@ -147,6 +147,36 @@ export default function Dashboard() {
             }}
           />
           <Stack.Screen
+            name="bulk/manage_tags"
+            options={{
+              ...formSheetSurfaceOptions,
+              headerTitle: t("headers.manage_tags"),
+              headerTransparent: false,
+              headerLargeTitle: false,
+              presentation: Platform.select({
+                ios: "formSheet" as const,
+                default: "modal" as const,
+              }),
+              sheetGrabberVisible: true,
+              sheetExpandsWhenScrolledToEdge: false,
+            }}
+          />
+          <Stack.Screen
+            name="bulk/add_to_lists"
+            options={{
+              ...formSheetSurfaceOptions,
+              headerTitle: t("headers.add_to_lists"),
+              headerTransparent: false,
+              headerLargeTitle: false,
+              presentation: Platform.select({
+                ios: "formSheet" as const,
+                default: "modal" as const,
+              }),
+              sheetGrabberVisible: true,
+              sheetExpandsWhenScrolledToEdge: false,
+            }}
+          />
+          <Stack.Screen
             name="bookmarks/[slug]/info"
             options={{
               ...formSheetSurfaceOptions,
@@ -231,6 +261,20 @@ export default function Dashboard() {
             }}
           />
           <Stack.Screen
+            name="lists/[slug]/merge"
+            options={{
+              ...formSheetSurfaceOptions,
+              headerTitle: t("lists.merge_list"),
+              headerLargeTitle: false,
+              headerTransparent: false,
+              presentation: Platform.select({
+                ios: "formSheet" as const,
+                default: "modal" as const,
+              }),
+              sheetGrabberVisible: true,
+            }}
+          />
+          <Stack.Screen
             name="lists/select-parent"
             options={{
               ...formSheetSurfaceOptions,
@@ -267,6 +311,21 @@ export default function Dashboard() {
                 default: "modal" as const,
               }),
               sheetGrabberVisible: true,
+            }}
+          />
+          <Stack.Screen
+            name="tags/[slug]/merge"
+            options={{
+              ...formSheetSurfaceOptions,
+              headerTitle: t("headers.merge_tag"),
+              headerLargeTitle: false,
+              headerTransparent: false,
+              presentation: Platform.select({
+                ios: "formSheet" as const,
+                default: "modal" as const,
+              }),
+              sheetGrabberVisible: true,
+              sheetExpandsWhenScrolledToEdge: false,
             }}
           />
           <Stack.Screen

@@ -44,11 +44,11 @@ import { BookmarkTypes } from "@karakeep/shared/types/bookmarks";
 import { setUrlHostnameFromResolvedAddress } from "@karakeep/shared/utils/url";
 import { getVectorStoreClient } from "@karakeep/shared/vectorStore";
 
-import { setUserPassword } from "../auth";
+import { deletePasswordResetTokens, setUserPassword } from "../auth";
 import { createAdminScopedProcedure, router } from "../index";
 import { Bookmark } from "../models/bookmarks";
 import { User } from "../models/users";
-import { syncStripeDataToDatabase } from "./subscriptions";
+import { syncStripeDataToDatabase } from "../lib/stripe";
 
 const adminBookmarksProcedure = createAdminScopedProcedure("bookmarks");
 const adminJobsProcedure = createAdminScopedProcedure("jobs");
@@ -628,6 +628,7 @@ export const adminAppRouter = router({
       // Someone else might know the old password, so sign the user out
       // everywhere.
       await ctx.db.delete(sessions).where(eq(sessions.userId, user.id));
+      await deletePasswordResetTokens(ctx.db, user.id);
     }),
   purgeBookmarksOverQuota: adminUsersProcedure
     .input(
@@ -687,13 +688,16 @@ export const adminAppRouter = router({
   getAdminNoticies: adminSystemProcedure
     .output(
       z.object({
-        // Unused for now
+        // Recommended settings that this server doesn't have set up.
+        misconfigurations: z.array(z.enum(["db_wal_mode"])),
       }),
     )
     .query(() => {
-      return {
-        // Unused for now
-      };
+      const misconfigurations: "db_wal_mode"[] = [];
+      if (!serverConfig.database.walMode) {
+        misconfigurations.push("db_wal_mode");
+      }
+      return { misconfigurations };
     }),
   checkConnections: adminSystemProcedure
     .output(
