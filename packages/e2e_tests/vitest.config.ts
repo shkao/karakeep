@@ -10,6 +10,9 @@ const sharedProject = {
       "@/*": "./*",
     },
     testTimeout: 60000,
+    // Upstream's default of 5 needs its 8-vCPU runner. On GitHub's 4 vCPUs the
+    // concurrent crawls queue for so long that tests time out.
+    maxConcurrency: 2,
     env: {
       NEXTAUTH_SECRET: "secret",
     },
